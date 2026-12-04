@@ -14,6 +14,8 @@ import {
 } from 'firebase/firestore';
 import { db, auth } from './firebase';
 import MapPicker from './MapPicker';
+import UsersManager from './UsersManager';
+import SubscriptionsManager from './SubscriptionsManager';
 import {
   signInWithEmailAndPassword,
   signOut,
@@ -44,6 +46,20 @@ const Icons = {
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
       <circle cx="12" cy="7" r="4" />
+    </svg>
+  ),
+  Users: () => (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+    </svg>
+  ),
+  CreditCard: () => (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="1" y="4" width="22" height="16" rx="2" ry="2" />
+      <line x1="1" y1="10" x2="23" y2="10" />
     </svg>
   ),
   Check: () => (
@@ -321,6 +337,9 @@ export default function App() {
   // Firestore data
   const [clinics, setClinics] = useState([]);
   const [ads, setAds] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [subscriptions, setSubscriptions] = useState([]);
+  const [payments, setPayments] = useState([]);
 
   // Modal state
   const [clinicModal, setClinicModal] = useState({ open: false, mode: 'add', data: BLANK_CLINIC, id: null });
@@ -392,9 +411,24 @@ export default function App() {
       setAds(snap.docs.map(d => ({ id: d.id, ...d.data() })));
     });
 
+    const unsubUsers = onSnapshot(collection(db, 'users'), (snap) => {
+      setUsers(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+    });
+
+    const unsubSubscriptions = onSnapshot(collection(db, 'subscriptions'), (snap) => {
+      setSubscriptions(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+    });
+
+    const unsubPayments = onSnapshot(collection(db, 'payments'), (snap) => {
+      setPayments(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+    });
+
     return () => {
       unsubClinics();
       unsubAds();
+      unsubUsers();
+      unsubSubscriptions();
+      unsubPayments();
     };
   }, [user]);
 
@@ -888,6 +922,24 @@ export default function App() {
           </li>
           <li>
             <div
+              className={`nav-item ${activeTab === 'users' ? 'active' : ''}`}
+              onClick={() => { setActiveTab('users'); setSearchQuery(''); }}
+            >
+              <span className="nav-icon"><Icons.Users /></span>
+              <span>User Accounts</span>
+            </div>
+          </li>
+          <li>
+            <div
+              className={`nav-item ${activeTab === 'subscriptions' ? 'active' : ''}`}
+              onClick={() => { setActiveTab('subscriptions'); setSearchQuery(''); }}
+            >
+              <span className="nav-icon"><Icons.CreditCard /></span>
+              <span>Subscriptions</span>
+            </div>
+          </li>
+          <li>
+            <div
               className={`nav-item ${activeTab === 'profile' ? 'active' : ''}`}
               onClick={openProfileTab}
             >
@@ -937,11 +989,15 @@ export default function App() {
             <h2 className="header-title">
               {activeTab === 'clinics' && 'Veterinary Clinic Directory'}
               {activeTab === 'ads' && 'Advertisements Manager'}
+              {activeTab === 'users' && 'User Accounts Manager'}
+              {activeTab === 'subscriptions' && 'Subscriptions & Payments'}
               {activeTab === 'profile' && 'Admin Profile Settings'}
             </h2>
             <p className="header-subtitle">
               {activeTab === 'clinics' && `${filteredClinics.length} clinic${filteredClinics.length !== 1 ? 's' : ''} listed`}
               {activeTab === 'ads' && `${filteredAds.length} advertisement${filteredAds.length !== 1 ? 's' : ''} · ${ads.filter(a => a.isActive).length} active`}
+              {activeTab === 'users' && `${users.length} account${users.length !== 1 ? 's' : ''} · ${users.filter(u => u.isSuspended).length} suspended`}
+              {activeTab === 'subscriptions' && `${users.filter(u => u.role !== 'admin').length} member${users.filter(u => u.role !== 'admin').length !== 1 ? 's' : ''} · ${payments.length} payment record${payments.length !== 1 ? 's' : ''}`}
               {activeTab === 'profile' && 'Update your admin display name, email address, and security passcode'}
             </p>
           </div>
@@ -954,7 +1010,15 @@ export default function App() {
                 <input
                   type="text"
                   className="search-input"
-                  placeholder={activeTab === 'clinics' ? 'Search clinics...' : 'Search advertisements...'}
+                  placeholder={
+                    activeTab === 'clinics'
+                      ? 'Search clinics...'
+                      : activeTab === 'ads'
+                      ? 'Search advertisements...'
+                      : activeTab === 'users'
+                      ? 'Search users...'
+                      : 'Search subscriptions or payments...'
+                  }
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
                 />
@@ -1157,6 +1221,35 @@ export default function App() {
               </div>
             )}
           </div>
+        )}
+
+        {/* ── USER ACCOUNTS TAB ── */}
+        {activeTab === 'users' && (
+          <UsersManager
+            users={users}
+            currentUserUid={user.uid}
+            searchQuery={searchQuery}
+            itemsPerPage={itemsPerPage}
+            currentPage={currentPage}
+            setCurrentPage={setCurrentPage}
+            Pagination={Pagination}
+            Icons={Icons}
+          />
+        )}
+
+        {/* ── SUBSCRIPTIONS TAB ── */}
+        {activeTab === 'subscriptions' && (
+          <SubscriptionsManager
+            users={users}
+            subscriptions={subscriptions}
+            payments={payments}
+            searchQuery={searchQuery}
+            itemsPerPage={itemsPerPage}
+            currentPage={currentPage}
+            setCurrentPage={setCurrentPage}
+            Pagination={Pagination}
+            Icons={Icons}
+          />
         )}
 
         {/* ── ADMIN PROFILE TAB ── */}
