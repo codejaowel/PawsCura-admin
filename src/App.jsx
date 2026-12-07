@@ -169,6 +169,49 @@ const WEEK_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Satu
 const CLOUDINARY_CLOUD_NAME = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || 'dlg5lkxmu';
 const CLOUDINARY_UPLOAD_PRESET = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || 'PawsCura_ScanImg';
 
+function getItemsPerPage() {
+  return Math.max(6, Math.floor((window.innerHeight - 240) / 54) - 1);
+}
+
+function Pagination({ currentPage, totalItems, pageSize, onPageChange }) {
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  if (totalItems === 0) return null;
+
+  const start = (currentPage - 1) * pageSize + 1;
+  const end = Math.min(currentPage * pageSize, totalItems);
+
+  return (
+    <div className="pagination-bar">
+      <span className="pagination-info">
+        Showing {start}–{end} of {totalItems}
+      </span>
+      {totalPages > 1 && (
+        <div className="pagination-controls">
+          <button
+            type="button"
+            className="pagination-btn"
+            disabled={currentPage === 1}
+            onClick={() => onPageChange(currentPage - 1)}
+          >
+            Previous
+          </button>
+          <span className="pagination-page-indicator">
+            Page {currentPage} of {totalPages}
+          </span>
+          <button
+            type="button"
+            className="pagination-btn"
+            disabled={currentPage === totalPages}
+            onClick={() => onPageChange(currentPage + 1)}
+          >
+            Next
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Blank forms ───────────────────────────────────────────────────────────────
 const BLANK_CLINIC = {
   name: '',
@@ -201,6 +244,14 @@ const BLANK_AD = {
 };
 
 // ── Utility ───────────────────────────────────────────────────────────────────
+function isClinicOfflisted(data) {
+  if (!data) return true;
+  if (data.isOfflisted === true || data.isDeleted === true || data.isArchived === true) return true;
+  if (data.isListed === false || data.isActive === false) return true;
+  const st = String(data.status || '').trim().toLowerCase();
+  return ['offlist', 'offlisted', 'unlisted', 'inactive', 'deleted', 'archived'].includes(st);
+}
+
 function isValidHttpUrl(val) {
   try {
     const u = new URL(val);
@@ -333,6 +384,14 @@ export default function App() {
   // Navigation
   const [activeTab, setActiveTab] = useState('clinics');
   const [searchQuery, setSearchQuery] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [itemsPerPage, setItemsPerPage] = useState(getItemsPerPage);
+
+  useEffect(() => {
+    const onResize = () => setItemsPerPage(getItemsPerPage());
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   // Firestore data
   const [clinics, setClinics] = useState([]);
@@ -346,9 +405,7 @@ export default function App() {
   const [adModal, setAdModal] = useState({ open: false, mode: 'add', data: BLANK_AD, id: null });
   const [adErrors, setAdErrors] = useState({});
   const [adImageUploading, setAdImageUploading] = useState(false);
-  const [deleteModal, setDeleteModal] = useState({ open: false, type: '', id: null, title: '' });
   const [saving, setSaving] = useState(false);
-  const [deleting, setDeleting] = useState(false);
 
   // Admin Profile state
   const [profileForm, setProfileForm] = useState({
@@ -614,6 +671,7 @@ export default function App() {
     if (!clinicModal.data.name.trim()) { alert('Clinic name is required.'); return; }
     setSaving(true);
     try {
+      const currentlyOfflisted = clinicModal.mode === 'edit' ? isClinicOfflisted(clinicModal.data) : false;
       const payload = {
         name: clinicModal.data.name.trim(),
         address: clinicModal.data.address.trim(),
@@ -632,7 +690,10 @@ export default function App() {
         hours: buildHoursString(clinicModal.data),
         latitude: clinicModal.data.latitude ? parseFloat(clinicModal.data.latitude) : null,
         longitude: clinicModal.data.longitude ? parseFloat(clinicModal.data.longitude) : null,
-        status: clinicModal.data.status || 'active',
+        isOfflisted: currentlyOfflisted,
+        isListed: !currentlyOfflisted,
+        isActive: !currentlyOfflisted,
+        status: currentlyOfflisted ? 'offlist' : 'active',
         userId: user?.uid || auth.currentUser?.uid || null,
         updatedAt: serverTimestamp(),
       };
@@ -654,7 +715,20 @@ export default function App() {
     }
   };
 
-  const triggerDeleteClinic = (id, name) => setDeleteModal({ open: true, type: 'clinic', id, title: name });
+  const handleToggleClinicOfflist = async (clinic) => {
+    const nextOff = !isClinicOfflisted(clinic);
+    try {
+      await updateDoc(doc(db, 'vetClinics', clinic.id), {
+        isOfflisted: nextOff,
+        isListed: !nextOff,
+        isActive: !nextOff,
+        status: nextOff ? 'offlist' : 'active',
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.error(err);
+    }
+  };
 
   // ── Ads CRUD ──
   const openAddAd = () => {
@@ -790,39 +864,16 @@ export default function App() {
     }
   };
 
-  const triggerDeleteAd = (id, title) => setDeleteModal({ open: true, type: 'ad', id, title });
-
-  // ── Delete Confirmation Handlers ──
-  const closeDeleteModal = () => {
-    if (deleting) return;
-    setDeleteModal({ open: false, type: '', id: null, title: '' });
-  };
-
-  const confirmDelete = async () => {
-    if (!deleteModal.id) return;
-    setDeleting(true);
+  const handleToggleAdActive = async (ad) => {
+    const nextActive = !ad.isActive;
     try {
-      if (deleteModal.type === 'clinic') {
-        await deleteClinicSchedules(deleteModal.id);
-        await deleteDoc(doc(db, 'vetClinics', deleteModal.id));
-      } else if (deleteModal.type === 'ad') {
-        await deleteDoc(doc(db, 'ads', deleteModal.id));
-      }
-      closeDeleteModal();
+      await updateDoc(doc(db, 'ads', ad.id), {
+        isActive: nextActive,
+        status: nextActive ? 'active' : 'inactive',
+        updatedAt: serverTimestamp(),
+      });
     } catch (err) {
       console.error(err);
-      alert(`Failed to delete ${deleteModal.type === 'clinic' ? 'clinic' : 'advertisement'}. Please try again.`);
-    } finally {
-      setDeleting(false);
-    }
-  };
-
-  const handleToggleAdActive = async (id, current) => {
-    try {
-      await updateDoc(doc(db, 'ads', id), { isActive: !current, updatedAt: serverTimestamp() });
-    } catch (err) {
-      console.error(err);
-      alert('Failed to toggle advertisement status.');
     }
   };
 
@@ -836,6 +887,16 @@ export default function App() {
     a.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
     a.description?.toLowerCase().includes(searchQuery.toLowerCase())
   );
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [activeTab, searchQuery]);
+
+  const activeListLength = activeTab === 'clinics' ? filteredClinics.length : filteredAds.length;
+  const maxPage = Math.max(1, Math.ceil(activeListLength / itemsPerPage));
+  const safePage = Math.min(currentPage, maxPage);
+  const paginatedClinics = filteredClinics.slice((safePage - 1) * itemsPerPage, safePage * itemsPerPage);
+  const paginatedAds = filteredAds.slice((safePage - 1) * itemsPerPage, safePage * itemsPerPage);
 
   // ── Loading screen ──
   if (authLoading) {
@@ -994,7 +1055,7 @@ export default function App() {
               {activeTab === 'profile' && 'Admin Profile Settings'}
             </h2>
             <p className="header-subtitle">
-              {activeTab === 'clinics' && `${filteredClinics.length} clinic${filteredClinics.length !== 1 ? 's' : ''} listed`}
+              {activeTab === 'clinics' && `${filteredClinics.length} clinic${filteredClinics.length !== 1 ? 's' : ''} · ${clinics.filter(c => !isClinicOfflisted(c)).length} listed · ${clinics.filter(isClinicOfflisted).length} offlisted`}
               {activeTab === 'ads' && `${filteredAds.length} advertisement${filteredAds.length !== 1 ? 's' : ''} · ${ads.filter(a => a.isActive).length} active`}
               {activeTab === 'users' && `${users.length} account${users.length !== 1 ? 's' : ''} · ${users.filter(u => u.isSuspended).length} suspended`}
               {activeTab === 'subscriptions' && `${users.filter(u => u.role !== 'admin').length} member${users.filter(u => u.role !== 'admin').length !== 1 ? 's' : ''} · ${payments.length} payment record${payments.length !== 1 ? 's' : ''}`}
@@ -1068,63 +1129,80 @@ export default function App() {
                 </div>
               </div>
             ) : (
-              <div className="table-container">
-                <table className="admin-table">
-                  <thead>
-                    <tr>
-                      <th>Clinic Name</th>
-                      <th>Address</th>
-                      <th>Phone</th>
-                      <th>Hours</th>
-                      <th style={{ textAlign: 'center' }}>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredClinics.map(clinic => (
-                      <tr key={clinic.id}>
-                        <td>
-                          <div style={{ fontWeight: '700', color: 'var(--color-text-primary)', marginBottom: '3px' }}>{clinic.name}</div>
-                          {clinic.email && <div style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>{clinic.email}</div>}
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '5px' }}>
-                            <span style={{ marginTop: '2px', color: 'var(--color-text-muted)', flexShrink: 0 }}><Icons.MapPin /></span>
-                            <span style={{ fontSize: '13px' }}>{clinic.address || '—'}</span>
-                          </div>
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                            <span style={{ color: 'var(--color-text-muted)' }}><Icons.Phone /></span>
-                            <span>{clinic.phone || '—'}</span>
-                          </div>
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                            <span style={{ color: 'var(--color-text-muted)' }}><Icons.Clock /></span>
-                            <span>{clinic.hours || '—'}</span>
-                          </div>
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', gap: '8px', justifyContent: 'center' }}>
-                            <button
-                              onClick={() => openEditClinic(clinic)}
-                              style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '7px 12px', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--color-overlay)', color: 'var(--color-text-primary)', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}
-                            >
-                              <Icons.Edit /> Edit
-                            </button>
-                            <button
-                              onClick={() => triggerDeleteClinic(clinic.id, clinic.name)}
-                              style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '7px 12px', border: 'none', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--color-danger-bg)', color: 'var(--color-danger)', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}
-                            >
-                              <Icons.Trash /> Delete
-                            </button>
-                          </div>
-                        </td>
+              <>
+                <div className="table-container">
+                  <table className="admin-table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: '22%' }}>Clinic Name</th>
+                        <th style={{ width: '27%' }}>Address</th>
+                        <th style={{ width: '15%' }}>Phone</th>
+                        <th style={{ width: '19%' }}>Hours</th>
+                        <th style={{ width: '130px', textAlign: 'center' }}>Status</th>
+                        <th style={{ width: '100px', textAlign: 'center' }}>Actions</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {paginatedClinics.map(clinic => {
+                        const offlisted = isClinicOfflisted(clinic);
+                        return (
+                        <tr key={clinic.id}>
+                          <td>
+                            <div style={{ fontWeight: '700', color: 'var(--color-text-primary)', marginBottom: '3px' }}>{clinic.name}</div>
+                            {clinic.email && <div style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>{clinic.email}</div>}
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '5px' }}>
+                              <span style={{ marginTop: '2px', color: 'var(--color-text-muted)', flexShrink: 0 }}><Icons.MapPin /></span>
+                              <span style={{ fontSize: '13px' }}>{clinic.address || '—'}</span>
+                            </div>
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                              <span style={{ color: 'var(--color-text-muted)' }}><Icons.Phone /></span>
+                              <span>{clinic.phone || '—'}</span>
+                            </div>
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                              <span style={{ color: 'var(--color-text-muted)' }}><Icons.Clock /></span>
+                              <span>{clinic.hours || '—'}</span>
+                            </div>
+                          </td>
+                          <td style={{ textAlign: 'center', width: '130px' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleClinicOfflist(clinic)}
+                              title={offlisted ? 'Click to relist clinic' : 'Click to offlist clinic'}
+                              style={{ border: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', width: '108px', padding: '6px 10px', borderRadius: 'var(--radius-sm)', color: offlisted ? 'var(--color-danger)' : 'var(--color-success)', fontWeight: 700, fontSize: '12px', backgroundColor: offlisted ? 'var(--color-danger-bg)' : 'var(--color-success-bg)' }}
+                            >
+                              {offlisted ? <><Icons.ToggleOff /> Offlisted</> : <><Icons.ToggleOn /> Listed</>}
+                            </button>
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', justifyContent: 'center' }}>
+                              <button
+                                type="button"
+                                onClick={() => openEditClinic(clinic)}
+                                style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '7px 12px', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--color-overlay)', color: 'var(--color-text-primary)', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}
+                              >
+                                <Icons.Edit /> Edit
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <Pagination
+                  currentPage={safePage}
+                  totalItems={filteredClinics.length}
+                  pageSize={itemsPerPage}
+                  onPageChange={setCurrentPage}
+                />
+              </>
             )}
           </div>
         )}
@@ -1147,78 +1225,82 @@ export default function App() {
                 </div>
               </div>
             ) : (
-              <div className="table-container">
-                <table className="admin-table">
-                  <thead>
-                    <tr>
-                      <th>Advertisement Details</th>
-                      <th>Image URL</th>
-                      <th>Target URL</th>
-                      <th>Duration</th>
-                      <th style={{ textAlign: 'center' }}>Status</th>
-                      <th style={{ textAlign: 'center' }}>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredAds.map(ad => (
-                      <tr key={ad.id}>
-                        <td>
-                          <div style={{ fontWeight: '700', color: 'var(--color-text-primary)', marginBottom: '4px' }}>{ad.title}</div>
-                          {ad.description && (
-                            <div style={{ fontSize: '12px', color: 'var(--color-text-muted)', maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {ad.description}
-                            </div>
-                          )}
-                        </td>
-                        <td>
-                          {ad.imageUrl ? (
-                            <a href={ad.imageUrl} target="_blank" rel="noreferrer" style={{ display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--color-brand)', fontSize: '12px', textDecoration: 'none', fontWeight: 600 }}>
-                              <Icons.Image /> Preview
-                            </a>
-                          ) : <span style={{ color: 'var(--color-text-muted)', fontSize: '12px' }}>—</span>}
-                        </td>
-                        <td>
-                          {ad.targetUrl ? (
-                            <a href={ad.targetUrl} target="_blank" rel="noreferrer" style={{ display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--color-brand)', fontSize: '12px', textDecoration: 'none', fontWeight: 600, maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              <Icons.Link /> {ad.targetUrl.replace(/^https?:\/\//, '')}
-                            </a>
-                          ) : <span style={{ color: 'var(--color-text-muted)', fontSize: '12px' }}>—</span>}
-                        </td>
-                        <td>
-                          <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
-                            {ad.startDate || '—'} → {ad.endDate || '—'}
-                          </div>
-                        </td>
-                        <td style={{ textAlign: 'center' }}>
-                          <button
-                            onClick={() => handleToggleAdActive(ad.id, ad.isActive)}
-                            title={ad.isActive ? 'Click to deactivate' : 'Click to activate'}
-                            style={{ background: 'none', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', margin: '0 auto', padding: '6px 10px', borderRadius: 'var(--radius-sm)', color: ad.isActive ? 'var(--color-success)' : 'var(--color-text-muted)', fontWeight: 700, fontSize: '12px', backgroundColor: ad.isActive ? 'var(--color-success-bg)' : 'var(--color-overlay)' }}
-                          >
-                            {ad.isActive ? <><Icons.ToggleOn /> Active</> : <><Icons.ToggleOff /> Inactive</>}
-                          </button>
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', gap: '8px', justifyContent: 'center' }}>
-                            <button
-                              onClick={() => openEditAd(ad)}
-                              style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '7px 12px', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--color-overlay)', color: 'var(--color-text-primary)', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}
-                            >
-                              <Icons.Edit /> Edit
-                            </button>
-                            <button
-                              onClick={() => triggerDeleteAd(ad.id, ad.title)}
-                              style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '7px 12px', border: 'none', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--color-danger-bg)', color: 'var(--color-danger)', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}
-                            >
-                              <Icons.Trash /> Delete
-                            </button>
-                          </div>
-                        </td>
+              <>
+                <div className="table-container">
+                  <table className="admin-table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: '29%' }}>Advertisement Details</th>
+                        <th style={{ width: '11%' }}>Image URL</th>
+                        <th style={{ width: '18%' }}>Target URL</th>
+                        <th style={{ width: '18%' }}>Duration</th>
+                        <th style={{ width: '130px', textAlign: 'center' }}>Status</th>
+                        <th style={{ width: '100px', textAlign: 'center' }}>Actions</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {paginatedAds.map(ad => (
+                        <tr key={ad.id}>
+                          <td>
+                            <div style={{ fontWeight: '700', color: 'var(--color-text-primary)', marginBottom: '4px' }}>{ad.title}</div>
+                            {ad.description && (
+                              <div style={{ fontSize: '12px', color: 'var(--color-text-muted)', maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {ad.description}
+                              </div>
+                            )}
+                          </td>
+                          <td>
+                            {ad.imageUrl ? (
+                              <a href={ad.imageUrl} target="_blank" rel="noreferrer" style={{ display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--color-brand)', fontSize: '12px', textDecoration: 'none', fontWeight: 600 }}>
+                                <Icons.Image /> Preview
+                              </a>
+                            ) : <span style={{ color: 'var(--color-text-muted)', fontSize: '12px' }}>—</span>}
+                          </td>
+                          <td>
+                            {ad.targetUrl ? (
+                              <a href={ad.targetUrl} target="_blank" rel="noreferrer" style={{ display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--color-brand)', fontSize: '12px', textDecoration: 'none', fontWeight: 600, maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                <Icons.Link /> {ad.targetUrl.replace(/^https?:\/\//, '')}
+                              </a>
+                            ) : <span style={{ color: 'var(--color-text-muted)', fontSize: '12px' }}>—</span>}
+                          </td>
+                          <td>
+                            <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)' }}>
+                              {ad.startDate || '—'} → {ad.endDate || '—'}
+                            </div>
+                          </td>
+                          <td style={{ textAlign: 'center', width: '130px' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleAdActive(ad)}
+                              title={ad.isActive ? 'Click to deactivate' : 'Click to activate'}
+                              style={{ border: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px', width: '108px', padding: '6px 10px', borderRadius: 'var(--radius-sm)', color: ad.isActive ? 'var(--color-success)' : 'var(--color-text-muted)', fontWeight: 700, fontSize: '12px', backgroundColor: ad.isActive ? 'var(--color-success-bg)' : 'var(--color-overlay)' }}
+                            >
+                              {ad.isActive ? <><Icons.ToggleOn /> Active</> : <><Icons.ToggleOff /> Inactive</>}
+                            </button>
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', justifyContent: 'center' }}>
+                              <button
+                                type="button"
+                                onClick={() => openEditAd(ad)}
+                                style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '7px 12px', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--color-overlay)', color: 'var(--color-text-primary)', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}
+                              >
+                                <Icons.Edit /> Edit
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <Pagination
+                  currentPage={safePage}
+                  totalItems={filteredAds.length}
+                  pageSize={itemsPerPage}
+                  onPageChange={setCurrentPage}
+                />
+              </>
             )}
           </div>
         )}
@@ -1896,59 +1978,6 @@ export default function App() {
         </div>
       )}
 
-      {/* ══════════════════════════════════════════════════════════
-          DELETE CONFIRMATION MODAL
-      ══════════════════════════════════════════════════════════ */}
-      {deleteModal.open && (
-        <div className="modal-overlay" onClick={closeDeleteModal}>
-          <div className="modal-content" style={{ maxWidth: '440px', textAlign: 'center', padding: '32px 28px' }} onClick={e => e.stopPropagation()}>
-            <button className="modal-close" onClick={closeDeleteModal} disabled={deleting}><Icons.Close /></button>
-            <div style={{
-              width: '56px',
-              height: '56px',
-              borderRadius: '50%',
-              backgroundColor: 'var(--color-danger-bg)',
-              color: 'var(--color-danger)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              margin: '0 auto 16px auto',
-              border: '1px solid rgba(239, 68, 68, 0.2)'
-            }}>
-              <Icons.Trash />
-            </div>
-
-            <h3 style={{ fontSize: '18px', fontWeight: '800', color: 'var(--color-text-primary)', marginBottom: '8px' }}>
-              {deleteModal.type === 'clinic' ? 'Delete Veterinary Clinic?' : 'Delete Advertisement?'}
-            </h3>
-
-            <p style={{ fontSize: '13px', color: 'var(--color-text-secondary)', lineHeight: '1.5', marginBottom: '24px' }}>
-              Are you sure you want to delete <strong style={{ color: 'var(--color-text-primary)' }}>"{deleteModal.title}"</strong>? This action cannot be undone.
-            </p>
-
-            <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={closeDeleteModal}
-                disabled={deleting}
-                style={{ flex: 1, padding: '11px', fontWeight: '600' }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={confirmDelete}
-                disabled={deleting}
-                style={{ flex: 1, padding: '11px', fontWeight: '700', backgroundColor: 'var(--color-danger)', borderColor: 'var(--color-danger)' }}
-              >
-                {deleting ? 'Deleting...' : 'Yes, Delete'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
