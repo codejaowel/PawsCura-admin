@@ -42,12 +42,10 @@ export default function UsersManager({
     open: false,
     id: null,
     email: '',
-    currentScans: 0,
     firstName: '',
     lastName: '',
     username: '',
     role: 'user',
-    resetScans: false,
   });
   const [editErrors, setEditErrors] = useState({});
   const [saving, setSaving] = useState(false);
@@ -82,12 +80,10 @@ export default function UsersManager({
       open: true,
       id: u.id,
       email: u.email || '',
-      currentScans: u.scanUsageCount || 0,
       firstName: u.firstName || '',
       lastName: u.lastName || '',
       username: u.username || getDisplayName(u),
       role: u.role === 'admin' ? 'admin' : 'user',
-      resetScans: false,
     });
   };
 
@@ -132,9 +128,6 @@ export default function UsersManager({
         User_role: editModal.role,
         updatedAt: serverTimestamp(),
       };
-      if (editModal.resetScans) {
-        payload.scanUsageCount = 0;
-      }
       await updateDoc(doc(db, 'users', editModal.id), payload);
       setEditModal((m) => ({ ...m, open: false }));
     } catch (err) {
@@ -197,11 +190,10 @@ export default function UsersManager({
               <table className="admin-table">
                 <thead>
                   <tr>
-                    <th style={{ width: '27%' }}>User</th>
-                    <th style={{ width: '11%' }}>Role</th>
-                    <th style={{ width: '12%' }}>Plan</th>
-                    <th style={{ width: '13%' }}>Status</th>
-                    <th style={{ width: '14%' }}>Daily Scans</th>
+                    <th style={{ width: '35%' }}>User</th>
+                    <th style={{ width: '13%' }}>Role</th>
+                    <th style={{ width: '14%' }}>Plan</th>
+                    <th style={{ width: '14%' }}>Status</th>
                     <th style={{ width: '210px', textAlign: 'center' }}>Actions</th>
                   </tr>
                 </thead>
@@ -241,14 +233,6 @@ export default function UsersManager({
                           <span className={`badge ${u.isSuspended ? 'badge-urgent' : 'badge-safe'}`}>
                             {u.isSuspended ? 'Suspended' : 'Active'}
                           </span>
-                        </td>
-                        <td>
-                          <div style={{ fontWeight: 600, color: 'var(--color-text-primary)', fontSize: '13px' }}>
-                            {u.scanUsageCount || 0} scan{(u.scanUsageCount || 0) !== 1 ? 's' : ''}
-                          </div>
-                          <div style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>
-                            {u.scanUsageDate || '—'}
-                          </div>
                         </td>
                         <td>
                           <div style={{ display: 'flex', gap: '8px', justifyContent: 'center' }}>
@@ -357,17 +341,6 @@ export default function UsersManager({
                     <option value="user">User (Mobile App)</option>
                     <option value="admin">Admin (Portal Access)</option>
                   </select>
-                </div>
-
-                <div className="form-group" style={{ gridColumn: '1 / -1', marginTop: '4px' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', fontSize: '13px', fontWeight: 600, color: 'var(--color-text-primary)' }}>
-                    <input
-                      type="checkbox"
-                      checked={editModal.resetScans}
-                      onChange={(e) => setEditModal((m) => ({ ...m, resetScans: e.target.checked }))}
-                    />
-                    Reset daily scan count to 0 (Currently {editModal.currentScans})
-                  </label>
                 </div>
               </div>
 

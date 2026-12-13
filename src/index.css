@@ -264,6 +264,7 @@ button, a, input, select, [role="button"], .nav-item, .stat-card, .pet-card, .sl
 }
 
 .stats-grid-compact {
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
   gap: 14px;
   margin-bottom: 16px;
   flex-shrink: 0;

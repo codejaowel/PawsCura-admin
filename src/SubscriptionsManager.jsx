@@ -91,6 +91,8 @@ function getEffectiveSubInfo(u, userSubs = []) {
   };
 }
 
+const PREMIUM_PLAN_PRICE = 9.99;
+
 const STATUS_BADGE = {
   active: { label: 'Active', cls: 'badge-safe' },
   cancelled: { label: 'Cancelled', cls: 'badge-moderate' },
@@ -118,7 +120,7 @@ export default function SubscriptionsManager({
     currentStatus: 'free',
     status: 'active',
     endDate: addDaysToInputDate(30),
-    autoRenew: true,
+    autoRenew: false,
   });
   const [modalErrors, setModalErrors] = useState({});
   const [saving, setSaving] = useState(false);
@@ -152,6 +154,18 @@ export default function SubscriptionsManager({
     return sum;
   }, 0);
 
+  const now = new Date();
+  const currentMonthLabel = now.toLocaleDateString('en-US', { month: 'short' });
+  const monthlyRevenue = payments.reduce((sum, p) => {
+    if ((p.status === 'Success' || p.status === 'Admin Granted') && Number(p.amount) > 0) {
+      const d = toJsDate(p.date);
+      if (d && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()) {
+        return sum + Number(p.amount);
+      }
+    }
+    return sum;
+  }, 0);
+
   const q = searchQuery.trim().toLowerCase();
 
   const filteredSubUsers = enrichedUsers
@@ -174,12 +188,25 @@ export default function SubscriptionsManager({
       return diff !== 0 ? diff : getUserDisplayName(a).localeCompare(getUserDisplayName(b));
     });
 
+  const getDisplayPlanName = (p) => {
+    const isCancelled = (p.status || '').toLowerCase().includes('cancel');
+    if (isCancelled && (!p.planName || p.planName === 'Free')) return 'Premium';
+    return p.planName || '—';
+  };
+
+  const getDisplayAmount = (p) => {
+    const amt = Number(p.amount || 0);
+    if (amt > 0) return amt;
+    if (getDisplayPlanName(p) === 'Premium') return PREMIUM_PLAN_PRICE;
+    return amt;
+  };
+
   const sortedPayments = [...payments]
     .filter((p) => {
       if (!q) return true;
       return (
         (p.userEmail || '').toLowerCase().includes(q) ||
-        (p.planName || '').toLowerCase().includes(q) ||
+        getDisplayPlanName(p).toLowerCase().includes(q) ||
         (p.status || '').toLowerCase().includes(q) ||
         (p.method || '').toLowerCase().includes(q) ||
         (p.userId || '').toLowerCase().includes(q)
@@ -211,7 +238,7 @@ export default function SubscriptionsManager({
       currentStatus,
       status: currentStatus === 'free' ? 'active' : currentStatus,
       endDate: defaultEnd,
-      autoRenew: currentStatus === 'cancelled' ? false : true,
+      autoRenew: Boolean(u.subInfo.autoRenew),
     });
   };
 
@@ -323,7 +350,7 @@ export default function SubscriptionsManager({
           await addDoc(collection(db, 'payments'), {
             userId: uid,
             subscriptionId: subIdForPayment,
-            amount: 9.99,
+            amount: PREMIUM_PLAN_PRICE,
             status: 'Admin Granted',
             method: 'Admin Allocation',
             planName: 'Premium',
@@ -347,10 +374,10 @@ export default function SubscriptionsManager({
           await addDoc(collection(db, 'payments'), {
             userId: uid,
             subscriptionId: subIdForPayment,
-            amount: 0,
+            amount: PREMIUM_PLAN_PRICE,
             status: 'Admin Cancelled',
             method: 'Admin Allocation',
-            planName: 'Free',
+            planName: 'Premium',
             userEmail: targetUser.email || '',
             date: serverTimestamp(),
           });
@@ -389,6 +416,13 @@ export default function SubscriptionsManager({
           <div className="stat-info">
             <span className="stat-value">{endedCount}</span>
             <span className="stat-label">Cancelled / Expired</span>
+          </div>
+        </div>
+        <div className="stat-card">
+          <div className="stat-icon-wrap stat-icon-success"><Icons.CreditCard /></div>
+          <div className="stat-info">
+            <span className="stat-value">${monthlyRevenue.toFixed(2)}</span>
+            <span className="stat-label">Monthly Revenue ({currentMonthLabel})</span>
           </div>
         </div>
         <div className="stat-card">
@@ -556,9 +590,9 @@ export default function SubscriptionsManager({
                             <div style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>{p.cardholderName}</div>
                           )}
                         </td>
-                        <td style={{ fontWeight: 700 }}>{p.planName || '—'}</td>
+                        <td style={{ fontWeight: 700 }}>{getDisplayPlanName(p)}</td>
                         <td style={{ fontWeight: 700, color: 'var(--color-text-primary)' }}>
-                          ${Number(p.amount || 0).toFixed(2)}
+                          ${getDisplayAmount(p).toFixed(2)}
                         </td>
                         <td>
                           {p.method || '—'}
