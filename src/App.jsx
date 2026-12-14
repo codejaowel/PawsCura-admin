@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   collection,
+  collectionGroup,
   onSnapshot,
   doc,
   getDoc,
@@ -16,6 +17,8 @@ import { db, auth } from './firebase';
 import MapPicker from './MapPicker';
 import UsersManager from './UsersManager';
 import SubscriptionsManager from './SubscriptionsManager';
+import PaymentsManager from './PaymentsManager';
+import DatePicker from './DatePicker';
 import {
   signInWithEmailAndPassword,
   signOut,
@@ -60,6 +63,32 @@ const Icons = {
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <rect x="1" y="4" width="22" height="16" rx="2" ry="2" />
       <line x1="1" y1="10" x2="23" y2="10" />
+    </svg>
+  ),
+  Receipt: () => (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1-2-1z" />
+      <path d="M8 7h8" />
+      <path d="M8 11h8" />
+      <path d="M8 15h5" />
+    </svg>
+  ),
+  Scan: () => (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+      <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+      <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+      <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+      <line x1="7" y1="12" x2="17" y2="12" />
+    </svg>
+  ),
+  Paw: () => (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="11" cy="4" r="2" />
+      <circle cx="18" cy="8" r="2" />
+      <circle cx="4" cy="8" r="2" />
+      <circle cx="20" cy="14" r="2" />
+      <path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.045Q6.52 17.48 4.46 16.84A3.5 3.5 0 0 1 5.5 10Z" />
     </svg>
   ),
   Check: () => (
@@ -399,6 +428,10 @@ export default function App() {
   const [users, setUsers] = useState([]);
   const [subscriptions, setSubscriptions] = useState([]);
   const [payments, setPayments] = useState([]);
+  const [pets, setPets] = useState([]);
+  const [healthRecords, setHealthRecords] = useState([]);
+  const [chatSessions, setChatSessions] = useState([]);
+  const [chatMessages, setChatMessages] = useState([]);
 
   // Modal state
   const [clinicModal, setClinicModal] = useState({ open: false, mode: 'add', data: BLANK_CLINIC, id: null });
@@ -480,12 +513,60 @@ export default function App() {
       setPayments(snap.docs.map(d => ({ id: d.id, ...d.data() })));
     });
 
+    const unsubPets = onSnapshot(
+      collection(db, 'pets'),
+      (snap) => {
+        setPets(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+      },
+      (err) => console.warn('pets listener warning:', err)
+    );
+
+    const unsubHealthRecords = onSnapshot(
+      collection(db, 'healthRecords'),
+      (snap) => {
+        setHealthRecords(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+      },
+      (err) => console.warn('healthRecords listener warning:', err)
+    );
+
+    const unsubChatSessions = onSnapshot(
+      collectionGroup(db, 'userSessions'),
+      (snap) => {
+        setChatSessions(
+          snap.docs.map(d => ({
+            id: d.id,
+            ...d.data(),
+            userId: d.data().userId || d.ref.path.split('/')[1],
+          }))
+        );
+      },
+      (err) => console.warn('chatSessions listener warning:', err)
+    );
+
+    const unsubChatMessages = onSnapshot(
+      collectionGroup(db, 'messages'),
+      (snap) => {
+        setChatMessages(
+          snap.docs.map(d => ({
+            id: d.id,
+            role: d.data().role,
+            userId: d.data().userId || d.ref.path.split('/')[1],
+          }))
+        );
+      },
+      (err) => console.warn('chatMessages listener warning:', err)
+    );
+
     return () => {
       unsubClinics();
       unsubAds();
       unsubUsers();
       unsubSubscriptions();
       unsubPayments();
+      unsubPets();
+      unsubHealthRecords();
+      unsubChatSessions();
+      unsubChatMessages();
     };
   }, [user]);
 
@@ -950,6 +1031,7 @@ export default function App() {
 
   const adminDisplayName = user.displayName || 'Admin';
   const adminInitial = (user.displayName || user.email || 'A').charAt(0).toUpperCase();
+  const memberCount = users.filter(u => u.role !== 'admin').length;
 
   // ── Admin layout ──
   return (
@@ -997,6 +1079,15 @@ export default function App() {
             >
               <span className="nav-icon"><Icons.CreditCard /></span>
               <span>Subscriptions</span>
+            </div>
+          </li>
+          <li>
+            <div
+              className={`nav-item ${activeTab === 'payments' ? 'active' : ''}`}
+              onClick={() => { setActiveTab('payments'); setSearchQuery(''); }}
+            >
+              <span className="nav-icon"><Icons.Receipt /></span>
+              <span>Payment History</span>
             </div>
           </li>
           <li>
@@ -1051,14 +1142,16 @@ export default function App() {
               {activeTab === 'clinics' && 'Veterinary Clinic Directory'}
               {activeTab === 'ads' && 'Advertisements Manager'}
               {activeTab === 'users' && 'User Accounts Manager'}
-              {activeTab === 'subscriptions' && 'Subscriptions & Payments'}
+              {activeTab === 'subscriptions' && 'Subscription Management'}
+              {activeTab === 'payments' && 'Payment History'}
               {activeTab === 'profile' && 'Admin Profile Settings'}
             </h2>
             <p className="header-subtitle">
               {activeTab === 'clinics' && `${filteredClinics.length} clinic${filteredClinics.length !== 1 ? 's' : ''} · ${clinics.filter(c => !isClinicOfflisted(c)).length} listed · ${clinics.filter(isClinicOfflisted).length} offlisted`}
               {activeTab === 'ads' && `${filteredAds.length} advertisement${filteredAds.length !== 1 ? 's' : ''} · ${ads.filter(a => a.isActive).length} active`}
               {activeTab === 'users' && `${users.length} account${users.length !== 1 ? 's' : ''} · ${users.filter(u => u.isSuspended).length} suspended`}
-              {activeTab === 'subscriptions' && `${users.filter(u => u.role !== 'admin').length} member${users.filter(u => u.role !== 'admin').length !== 1 ? 's' : ''} · ${payments.length} payment record${payments.length !== 1 ? 's' : ''}`}
+              {activeTab === 'subscriptions' && `${memberCount} member${memberCount !== 1 ? 's' : ''} · ${pets.length} pets · ${healthRecords.length} scans`}
+              {activeTab === 'payments' && `${payments.length} payment record${payments.length !== 1 ? 's' : ''}`}
               {activeTab === 'profile' && 'Update your admin display name, email address, and security passcode'}
             </p>
           </div>
@@ -1078,7 +1171,9 @@ export default function App() {
                       ? 'Search advertisements...'
                       : activeTab === 'users'
                       ? 'Search users...'
-                      : 'Search subscriptions or payments...'
+                      : activeTab === 'subscriptions'
+                      ? 'Search user subscriptions...'
+                      : 'Search payments...'
                   }
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
@@ -1324,6 +1419,22 @@ export default function App() {
           <SubscriptionsManager
             users={users}
             subscriptions={subscriptions}
+            pets={pets}
+            healthRecords={healthRecords}
+            chatSessions={chatSessions}
+            chatMessages={chatMessages}
+            searchQuery={searchQuery}
+            itemsPerPage={itemsPerPage}
+            currentPage={currentPage}
+            setCurrentPage={setCurrentPage}
+            Pagination={Pagination}
+            Icons={Icons}
+          />
+        )}
+
+        {/* ── PAYMENT HISTORY TAB ── */}
+        {activeTab === 'payments' && (
+          <PaymentsManager
             payments={payments}
             searchQuery={searchQuery}
             itemsPerPage={itemsPerPage}
@@ -1911,12 +2022,14 @@ export default function App() {
 
                 <div className="form-group">
                   <label className="form-label">Start Date</label>
-                  <input
-                    type="date"
-                    className="form-control"
+                  <DatePicker
                     value={adModal.data.startDate}
-                    onChange={e => {
-                      setAdModal(m => ({ ...m, data: { ...m.data, startDate: e.target.value } }));
+                    placeholder="Select start date"
+                    rangeStart={adModal.data.startDate}
+                    rangeEnd={adModal.data.endDate}
+                    allowClear
+                    onChange={(val) => {
+                      setAdModal(m => ({ ...m, data: { ...m.data, startDate: val } }));
                       if (adErrors.endDate) setAdErrors(prev => ({ ...prev, endDate: '' }));
                     }}
                   />
@@ -1924,12 +2037,16 @@ export default function App() {
 
                 <div className="form-group">
                   <label className="form-label">End Date</label>
-                  <input
-                    type="date"
-                    className={`form-control ${adErrors.endDate ? 'input-error' : ''}`}
+                  <DatePicker
                     value={adModal.data.endDate}
-                    onChange={e => {
-                      setAdModal(m => ({ ...m, data: { ...m.data, endDate: e.target.value } }));
+                    placeholder="Select end date"
+                    minDate={adModal.data.startDate || undefined}
+                    rangeStart={adModal.data.startDate}
+                    rangeEnd={adModal.data.endDate}
+                    error={Boolean(adErrors.endDate)}
+                    allowClear
+                    onChange={(val) => {
+                      setAdModal(m => ({ ...m, data: { ...m.data, endDate: val } }));
                       if (adErrors.endDate) setAdErrors(prev => ({ ...prev, endDate: '' }));
                     }}
                   />

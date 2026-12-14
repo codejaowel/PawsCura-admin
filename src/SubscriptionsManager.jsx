@@ -11,6 +11,7 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { db } from './firebase';
+import DatePicker from './DatePicker';
 
 function toJsDate(value) {
   if (!value) return null;
@@ -36,6 +37,10 @@ function toInputDate(value) {
   return `${y}-${m}-${day}`;
 }
 
+function getTodayDateKey() {
+  return toInputDate(new Date());
+}
+
 function addDaysToInputDate(days) {
   const d = new Date();
   d.setDate(d.getDate() + days);
@@ -47,7 +52,29 @@ function getUserDisplayName(u) {
   return u.username || full || (u.email ? u.email.split('@')[0] : 'Unnamed User');
 }
 
+function countByUserId(docs = [], predicate = null) {
+  const counts = {};
+  for (const item of docs) {
+    if (!item?.userId) continue;
+    if (predicate && !predicate(item)) continue;
+    counts[item.userId] = (counts[item.userId] || 0) + 1;
+  }
+  return counts;
+}
+
 function getEffectiveSubInfo(u, userSubs = []) {
+  const persistedStatus = u.subscriptionStatus;
+  const hasPaidOrEndedState = Boolean(
+    u.isPremium ||
+    persistedStatus === 'active' ||
+    persistedStatus === 'cancelled' ||
+    persistedStatus === 'expired'
+  );
+
+  if (persistedStatus === 'free' || !hasPaidOrEndedState) {
+    return { status: 'free', isPremium: false, startDate: null, endDate: null };
+  }
+
   let startDate = toJsDate(u.subscriptionStartDate);
   let endDate = toJsDate(u.subscriptionEndDate);
 
@@ -68,17 +95,16 @@ function getEffectiveSubInfo(u, userSubs = []) {
 
   const nowMs = Date.now();
   const isExpired = Boolean(endDate && endDate.getTime() <= nowMs);
-  const persistedStatus = u.subscriptionStatus;
 
   if (isExpired && (u.isPremium || persistedStatus === 'active' || persistedStatus === 'cancelled')) {
-    return { status: 'expired', isPremium: false, startDate, endDate, autoRenew: false };
+    return { status: 'expired', isPremium: false, startDate, endDate };
   }
   if (persistedStatus === 'cancelled') {
     const hasAccess = Boolean(endDate && endDate.getTime() > nowMs);
-    return { status: hasAccess ? 'cancelled' : 'expired', isPremium: hasAccess, startDate, endDate, autoRenew: false };
+    return { status: hasAccess ? 'cancelled' : 'expired', isPremium: hasAccess, startDate, endDate };
   }
   if (persistedStatus === 'expired') {
-    return { status: 'expired', isPremium: false, startDate, endDate, autoRenew: false };
+    return { status: 'expired', isPremium: false, startDate, endDate };
   }
 
   const activeFlag = Boolean(u.isPremium || persistedStatus === 'active');
@@ -87,7 +113,6 @@ function getEffectiveSubInfo(u, userSubs = []) {
     isPremium: activeFlag,
     startDate,
     endDate,
-    autoRenew: activeFlag ? u.autoRenew !== false : false,
   };
 }
 
@@ -100,10 +125,27 @@ const STATUS_BADGE = {
   free: { label: 'Free', cls: 'badge-neutral' },
 };
 
+const COUNT_PILL_STYLE = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  minWidth: '28px',
+  padding: '3px 8px',
+  borderRadius: 'var(--radius-full)',
+  backgroundColor: 'var(--color-canvas)',
+  border: '1px solid var(--color-border)',
+  color: 'var(--color-text-primary)',
+  fontSize: '12px',
+  fontWeight: '700',
+};
+
 export default function SubscriptionsManager({
   users,
   subscriptions,
-  payments,
+  pets = [],
+  healthRecords = [],
+  chatSessions = [],
+  chatMessages = [],
   searchQuery,
   itemsPerPage,
   currentPage,
@@ -111,7 +153,6 @@ export default function SubscriptionsManager({
   Pagination,
   Icons,
 }) {
-  const [subView, setSubView] = useState('users'); // 'users' | 'payments'
   const [statusFilter, setStatusFilter] = useState('all');
 
   const [manageModal, setManageModal] = useState({
@@ -120,14 +161,13 @@ export default function SubscriptionsManager({
     currentStatus: 'free',
     status: 'active',
     endDate: addDaysToInputDate(30),
-    autoRenew: false,
   });
   const [modalErrors, setModalErrors] = useState({});
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [subView, statusFilter, setCurrentPage]);
+  }, [statusFilter, setCurrentPage]);
 
   // Group subscription docs by userId
   const subsByUser = {};
@@ -137,34 +177,35 @@ export default function SubscriptionsManager({
     subsByUser[s.userId].push(s);
   }
 
+  // Per-user counts for features upgraded by Premium
+  const scansByUser = countByUserId(healthRecords);
+  const petsByUser = countByUserId(pets);
+  const chatsByUser = countByUserId(chatSessions);
+  const chatMsgsByUser = countByUserId(chatMessages, (m) => m.role === 'user');
+  const todayKey = getTodayDateKey();
+
   const enrichedUsers = users
     .filter((u) => u.role !== 'admin')
-    .map((u) => ({
-      ...u,
-      subInfo: getEffectiveSubInfo(u, subsByUser[u.id] || []),
-    }));
+    .map((u) => {
+      const todayScans = u.scanUsageDate === todayKey ? Number(u.scanUsageCount || 0) : 0;
+      return {
+        ...u,
+        subInfo: getEffectiveSubInfo(u, subsByUser[u.id] || []),
+        featureCounts: {
+          scans: scansByUser[u.id] || 0,
+          todayScans,
+          pets: petsByUser[u.id] || 0,
+          chatSessions: chatsByUser[u.id] || 0,
+          chatMessages: chatMsgsByUser[u.id] || 0,
+        },
+      };
+    });
 
   const activeCount = enrichedUsers.filter((u) => u.subInfo.status === 'active').length;
   const freeCount = enrichedUsers.filter((u) => u.subInfo.status === 'free').length;
   const endedCount = enrichedUsers.filter((u) => u.subInfo.status === 'cancelled' || u.subInfo.status === 'expired').length;
-  const totalRevenue = payments.reduce((sum, p) => {
-    if ((p.status === 'Success' || p.status === 'Admin Granted') && Number(p.amount) > 0) {
-      return sum + Number(p.amount);
-    }
-    return sum;
-  }, 0);
-
-  const now = new Date();
-  const currentMonthLabel = now.toLocaleDateString('en-US', { month: 'short' });
-  const monthlyRevenue = payments.reduce((sum, p) => {
-    if ((p.status === 'Success' || p.status === 'Admin Granted') && Number(p.amount) > 0) {
-      const d = toJsDate(p.date);
-      if (d && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()) {
-        return sum + Number(p.amount);
-      }
-    }
-    return sum;
-  }, 0);
+  const totalScansCount = enrichedUsers.reduce((sum, u) => sum + u.featureCounts.scans, 0);
+  const totalPetsCount = enrichedUsers.reduce((sum, u) => sum + u.featureCounts.pets, 0);
 
   const q = searchQuery.trim().toLowerCase();
 
@@ -188,42 +229,10 @@ export default function SubscriptionsManager({
       return diff !== 0 ? diff : getUserDisplayName(a).localeCompare(getUserDisplayName(b));
     });
 
-  const getDisplayPlanName = (p) => {
-    const isCancelled = (p.status || '').toLowerCase().includes('cancel');
-    if (isCancelled && (!p.planName || p.planName === 'Free')) return 'Premium';
-    return p.planName || '—';
-  };
-
-  const getDisplayAmount = (p) => {
-    const amt = Number(p.amount || 0);
-    if (amt > 0) return amt;
-    if (getDisplayPlanName(p) === 'Premium') return PREMIUM_PLAN_PRICE;
-    return amt;
-  };
-
-  const sortedPayments = [...payments]
-    .filter((p) => {
-      if (!q) return true;
-      return (
-        (p.userEmail || '').toLowerCase().includes(q) ||
-        getDisplayPlanName(p).toLowerCase().includes(q) ||
-        (p.status || '').toLowerCase().includes(q) ||
-        (p.method || '').toLowerCase().includes(q) ||
-        (p.userId || '').toLowerCase().includes(q)
-      );
-    })
-    .sort((a, b) => {
-      const ta = toJsDate(a.date)?.getTime() || 0;
-      const tb = toJsDate(b.date)?.getTime() || 0;
-      return tb - ta;
-    });
-
   const pageSize = Math.max(4, itemsPerPage - 2);
-  const activeTotal = subView === 'users' ? filteredSubUsers.length : sortedPayments.length;
-  const maxPage = Math.max(1, Math.ceil(activeTotal / pageSize));
+  const maxPage = Math.max(1, Math.ceil(filteredSubUsers.length / pageSize));
   const safePage = Math.min(currentPage, maxPage);
   const paginatedUsers = filteredSubUsers.slice((safePage - 1) * pageSize, safePage * pageSize);
-  const paginatedPayments = sortedPayments.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   const openManageModal = (u) => {
     setModalErrors({});
@@ -238,7 +247,6 @@ export default function SubscriptionsManager({
       currentStatus,
       status: currentStatus === 'free' ? 'active' : currentStatus,
       endDate: defaultEnd,
-      autoRenew: Boolean(u.subInfo.autoRenew),
     });
   };
 
@@ -286,14 +294,13 @@ export default function SubscriptionsManager({
     try {
       const uid = targetUser.id;
       const nextStatus = manageModal.status;
-      const nextAutoRenew = nextStatus === 'active' ? Boolean(manageModal.autoRenew) : false;
       const nextIsPremium = nextStatus === 'active' || nextStatus === 'cancelled';
 
       const userRef = doc(db, 'users', uid);
       const userPayload = {
         isPremium: nextIsPremium,
         subscriptionStatus: nextStatus,
-        autoRenew: nextAutoRenew,
+        ...(nextStatus !== 'active' ? { autoRenew: false } : {}),
         updatedAt: serverTimestamp(),
       };
 
@@ -330,7 +337,6 @@ export default function SubscriptionsManager({
         if (latestSubRef) {
           await updateDoc(latestSubRef, {
             status: 'active',
-            autoRenew: nextAutoRenew,
             endDate: endDateObj,
             updatedAt: serverTimestamp(),
           });
@@ -339,7 +345,7 @@ export default function SubscriptionsManager({
             userId: uid,
             planType: 'premium',
             status: 'active',
-            autoRenew: nextAutoRenew,
+            autoRenew: false,
             startDate: serverTimestamp(),
             endDate: endDateObj,
           });
@@ -419,17 +425,17 @@ export default function SubscriptionsManager({
           </div>
         </div>
         <div className="stat-card">
-          <div className="stat-icon-wrap stat-icon-success"><Icons.CreditCard /></div>
+          <div className="stat-icon-wrap stat-icon-primary"><Icons.Scan /></div>
           <div className="stat-info">
-            <span className="stat-value">${monthlyRevenue.toFixed(2)}</span>
-            <span className="stat-label">Monthly Revenue ({currentMonthLabel})</span>
+            <span className="stat-value">{totalScansCount}</span>
+            <span className="stat-label">AI Scans</span>
           </div>
         </div>
         <div className="stat-card">
-          <div className="stat-icon-wrap stat-icon-primary"><Icons.CreditCard /></div>
+          <div className="stat-icon-wrap stat-icon-success"><Icons.Paw /></div>
           <div className="stat-info">
-            <span className="stat-value">${totalRevenue.toFixed(2)}</span>
-            <span className="stat-label">Total Revenue</span>
+            <span className="stat-value">{totalPetsCount}</span>
+            <span className="stat-label">Pets Registered</span>
           </div>
         </div>
       </div>
@@ -438,129 +444,38 @@ export default function SubscriptionsManager({
       <div className="panel" style={{ flex: 1 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '12px' }}>
           <div className="filter-tabs" style={{ marginBottom: 0 }}>
-            <button
-              type="button"
-              className={`filter-tab ${subView === 'users' ? 'active' : ''}`}
-              onClick={() => setSubView('users')}
-            >
-              User Subscriptions ({enrichedUsers.length})
-            </button>
-            <button
-              type="button"
-              className={`filter-tab ${subView === 'payments' ? 'active' : ''}`}
-              onClick={() => setSubView('payments')}
-            >
-              Payment History ({payments.length})
-            </button>
+            {[
+              { id: 'all', label: `All (${enrichedUsers.length})` },
+              { id: 'active', label: `Active (${activeCount})` },
+              { id: 'cancelled', label: 'Cancelled' },
+              { id: 'expired', label: 'Expired' },
+              { id: 'free', label: `Free (${freeCount})` },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                className={`filter-tab ${statusFilter === tab.id ? 'active' : ''}`}
+                onClick={() => setStatusFilter(tab.id)}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
-
-          {subView === 'users' && (
-            <div className="filter-tabs" style={{ marginBottom: 0 }}>
-              {[
-                { id: 'all', label: 'All' },
-                { id: 'active', label: 'Active' },
-                { id: 'cancelled', label: 'Cancelled' },
-                { id: 'expired', label: 'Expired' },
-                { id: 'free', label: 'Free' },
-              ].map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  className={`filter-tab ${statusFilter === tab.id ? 'active' : ''}`}
-                  onClick={() => setStatusFilter(tab.id)}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          )}
         </div>
 
-        {subView === 'users' ? (
-          filteredSubUsers.length === 0 ? (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flex: 1, padding: '60px 0', gap: '14px' }}>
-              <div style={{ width: '60px', height: '60px', borderRadius: 'var(--radius-full)', backgroundColor: 'var(--color-brand-transparent)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-brand)' }}>
-                <Icons.CreditCard />
-              </div>
-              <div style={{ textAlign: 'center' }}>
-                <p style={{ fontWeight: '700', fontSize: '15px', color: 'var(--color-text-primary)', marginBottom: '4px' }}>
-                  {searchQuery ? 'No matching user subscriptions.' : 'No users in this status.'}
-                </p>
-                <p style={{ fontSize: '13px', color: 'var(--color-text-secondary)' }}>
-                  {searchQuery ? 'Try another name or email.' : 'Select another filter tab to view users.'}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <>
-              <div className="table-container">
-                <table className="admin-table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: '26%' }}>User</th>
-                      <th style={{ width: '14%' }}>Plan Status</th>
-                      <th style={{ width: '15%' }}>Start Date</th>
-                      <th style={{ width: '15%' }}>End Date</th>
-                      <th style={{ width: '12%', textAlign: 'center' }}>Auto-Renew</th>
-                      <th style={{ width: '160px', textAlign: 'center' }}>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {paginatedUsers.map((u) => {
-                      const badge = STATUS_BADGE[u.subInfo.status] || STATUS_BADGE.free;
-                      return (
-                        <tr key={u.id}>
-                          <td>
-                            <div style={{ fontWeight: '700', color: 'var(--color-text-primary)', marginBottom: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {getUserDisplayName(u)}
-                            </div>
-                            <div style={{ fontSize: '12px', color: 'var(--color-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {u.email || '—'}
-                            </div>
-                          </td>
-                          <td>
-                            <span className={`badge ${badge.cls}`}>{badge.label}</span>
-                          </td>
-                          <td>{formatDateShort(u.subInfo.startDate)}</td>
-                          <td>{formatDateShort(u.subInfo.endDate)}</td>
-                          <td style={{ textAlign: 'center' }}>
-                            <span style={{ fontSize: '12px', fontWeight: 700, color: u.subInfo.autoRenew ? 'var(--color-success)' : 'var(--color-text-muted)' }}>
-                              {u.subInfo.autoRenew ? 'On' : 'Off'}
-                            </span>
-                          </td>
-                          <td>
-                            <div style={{ display: 'flex', justifyContent: 'center' }}>
-                              <button
-                                type="button"
-                                onClick={() => openManageModal(u)}
-                                style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '7px 14px', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--color-overlay)', color: 'var(--color-text-primary)', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}
-                              >
-                                <Icons.Edit /> Manage
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              <Pagination
-                currentPage={safePage}
-                totalItems={filteredSubUsers.length}
-                pageSize={pageSize}
-                onPageChange={setCurrentPage}
-              />
-            </>
-          )
-        ) : sortedPayments.length === 0 ? (
+        {filteredSubUsers.length === 0 ? (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flex: 1, padding: '60px 0', gap: '14px' }}>
             <div style={{ width: '60px', height: '60px', borderRadius: 'var(--radius-full)', backgroundColor: 'var(--color-brand-transparent)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--color-brand)' }}>
               <Icons.CreditCard />
             </div>
-            <p style={{ fontWeight: '700', fontSize: '15px', color: 'var(--color-text-primary)' }}>
-              {searchQuery ? 'No payments matched your search.' : 'No payment records yet.'}
-            </p>
+            <div style={{ textAlign: 'center' }}>
+              <p style={{ fontWeight: '700', fontSize: '15px', color: 'var(--color-text-primary)', marginBottom: '4px' }}>
+                {searchQuery ? 'No matching user subscriptions.' : 'No users in this status.'}
+              </p>
+              <p style={{ fontSize: '13px', color: 'var(--color-text-secondary)' }}>
+                {searchQuery ? 'Try another name or email.' : 'Select another filter tab to view users.'}
+              </p>
+            </div>
           </div>
         ) : (
           <>
@@ -568,42 +483,68 @@ export default function SubscriptionsManager({
               <table className="admin-table">
                 <thead>
                   <tr>
-                    <th style={{ width: '26%' }}>User Email</th>
-                    <th style={{ width: '12%' }}>Plan</th>
-                    <th style={{ width: '12%' }}>Amount</th>
-                    <th style={{ width: '16%' }}>Method</th>
-                    <th style={{ width: '16%' }}>Status</th>
-                    <th style={{ width: '18%' }}>Date</th>
+                    <th style={{ width: '28%' }}>User</th>
+                    <th style={{ width: '13%' }}>Plan Status</th>
+                    <th style={{ width: '10%', textAlign: 'center' }}>Scans</th>
+                    <th style={{ width: '10%', textAlign: 'center' }}>Pets</th>
+                    <th style={{ width: '10%', textAlign: 'center' }}>Chats</th>
+                    <th style={{ width: '16%' }}>End Date</th>
+                    <th style={{ width: '120px', textAlign: 'center' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {paginatedPayments.map((p) => {
-                    const isPositive = p.status === 'Success' || p.status === 'Admin Granted';
-                    const isCancelled = (p.status || '').toLowerCase().includes('cancel');
+                  {paginatedUsers.map((u) => {
+                    const badge = STATUS_BADGE[u.subInfo.status] || STATUS_BADGE.free;
+                    const fc = u.featureCounts;
                     return (
-                      <tr key={p.id}>
+                      <tr key={u.id}>
                         <td>
-                          <div style={{ fontWeight: '600', color: 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {p.userEmail || p.userId || '—'}
+                          <div style={{ fontWeight: '700', color: 'var(--color-text-primary)', marginBottom: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {getUserDisplayName(u)}
                           </div>
-                          {p.cardholderName && p.cardholderName !== 'N/A' && (
-                            <div style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>{p.cardholderName}</div>
-                          )}
-                        </td>
-                        <td style={{ fontWeight: 700 }}>{getDisplayPlanName(p)}</td>
-                        <td style={{ fontWeight: 700, color: 'var(--color-text-primary)' }}>
-                          ${getDisplayAmount(p).toFixed(2)}
+                          <div style={{ fontSize: '12px', color: 'var(--color-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {u.email || '—'}
+                          </div>
                         </td>
                         <td>
-                          {p.method || '—'}
-                          {p.cardLast4 ? ` •••• ${p.cardLast4}` : ''}
+                          <span className={`badge ${badge.cls}`}>{badge.label}</span>
                         </td>
-                        <td>
-                          <span className={`badge ${isPositive ? 'badge-safe' : isCancelled ? 'badge-urgent' : 'badge-neutral'}`}>
-                            {p.status || '—'}
+                        <td style={{ textAlign: 'center' }}>
+                          <span
+                            style={COUNT_PILL_STYLE}
+                            title={`${fc.scans} total scans · ${fc.todayScans} today (Free: 1/day, Premium: Unlimited)`}
+                          >
+                            {fc.scans}
                           </span>
                         </td>
-                        <td>{formatDateShort(p.date)}</td>
+                        <td style={{ textAlign: 'center' }}>
+                          <span
+                            style={COUNT_PILL_STYLE}
+                            title={`${fc.pets} pets registered (Free: 1, Premium: Unlimited)`}
+                          >
+                            {fc.pets}
+                          </span>
+                        </td>
+                        <td style={{ textAlign: 'center' }}>
+                          <span
+                            style={COUNT_PILL_STYLE}
+                            title={`${fc.chatSessions} chat sessions · ${fc.chatMessages} user messages (Free: 5 msgs/no history, Premium: Unlimited)`}
+                          >
+                            {fc.chatSessions}
+                          </span>
+                        </td>
+                        <td>{u.subInfo.status === 'free' ? '—' : formatDateShort(u.subInfo.endDate)}</td>
+                        <td>
+                          <div style={{ display: 'flex', justifyContent: 'center' }}>
+                            <button
+                              type="button"
+                              onClick={() => openManageModal(u)}
+                              style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '7px 12px', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--color-overlay)', color: 'var(--color-text-primary)', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}
+                            >
+                              <Icons.Edit /> Manage
+                            </button>
+                          </div>
+                        </td>
                       </tr>
                     );
                   })}
@@ -612,7 +553,7 @@ export default function SubscriptionsManager({
             </div>
             <Pagination
               currentPage={safePage}
-              totalItems={sortedPayments.length}
+              totalItems={filteredSubUsers.length}
               pageSize={pageSize}
               onPageChange={setCurrentPage}
             />
@@ -627,12 +568,47 @@ export default function SubscriptionsManager({
             <button className="modal-close" onClick={closeManageModal} disabled={saving}><Icons.Close /></button>
             <h3 className="modal-title">Manage User Subscription</h3>
 
-            <div style={{ padding: '12px 14px', backgroundColor: 'var(--color-canvas)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', marginBottom: '18px' }}>
+            <div style={{ padding: '12px 14px', backgroundColor: 'var(--color-canvas)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', marginBottom: '12px' }}>
               <div style={{ fontWeight: 800, fontSize: '14px', color: 'var(--color-text-primary)' }}>
                 {getUserDisplayName(manageModal.user)}
               </div>
               <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
                 {manageModal.user.email || manageModal.user.id}
+              </div>
+            </div>
+
+            <div style={{ marginBottom: '18px' }}>
+              <div style={{ fontSize: '11px', fontWeight: '700', color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '8px' }}>
+                Premium Feature Usage
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
+                <div style={{ padding: '10px 12px', backgroundColor: 'var(--color-canvas)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
+                  <div style={{ fontSize: '11px', fontWeight: '700', color: 'var(--color-text-secondary)' }}>AI Scans</div>
+                  <div style={{ fontSize: '18px', fontWeight: '800', color: 'var(--color-text-primary)', margin: '2px 0' }}>
+                    {manageModal.user.featureCounts?.scans ?? 0}
+                  </div>
+                  <div style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>
+                    {manageModal.user.featureCounts?.todayScans ?? 0} today · Free: 1/day
+                  </div>
+                </div>
+                <div style={{ padding: '10px 12px', backgroundColor: 'var(--color-canvas)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
+                  <div style={{ fontSize: '11px', fontWeight: '700', color: 'var(--color-text-secondary)' }}>Pets Registered</div>
+                  <div style={{ fontSize: '18px', fontWeight: '800', color: 'var(--color-text-primary)', margin: '2px 0' }}>
+                    {manageModal.user.featureCounts?.pets ?? 0}
+                  </div>
+                  <div style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>
+                    Free: 1 max
+                  </div>
+                </div>
+                <div style={{ padding: '10px 12px', backgroundColor: 'var(--color-canvas)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
+                  <div style={{ fontSize: '11px', fontWeight: '700', color: 'var(--color-text-secondary)' }}>Vet Chats</div>
+                  <div style={{ fontSize: '18px', fontWeight: '800', color: 'var(--color-text-primary)', margin: '2px 0' }}>
+                    {manageModal.user.featureCounts?.chatSessions ?? 0}
+                  </div>
+                  <div style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>
+                    {manageModal.user.featureCounts?.chatMessages ?? 0} msgs · Free: 5
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -649,7 +625,6 @@ export default function SubscriptionsManager({
                     setManageModal((m) => ({
                       ...m,
                       status: nextStatus,
-                      autoRenew: nextStatus === 'active' ? m.autoRenew : false,
                     }));
                     if (modalErrors.endDate) setModalErrors((prev) => ({ ...prev, endDate: '' }));
                   }}
@@ -662,59 +637,40 @@ export default function SubscriptionsManager({
               </div>
 
               {(manageModal.status === 'active' || manageModal.status === 'cancelled') && (
-                <>
-                  <div className="form-group" style={{ marginTop: '12px' }}>
-                    <label className="form-label">Expiration Date *</label>
-                    <input
-                      type="date"
-                      className={`form-control ${modalErrors.endDate ? 'input-error' : ''}`}
-                      value={manageModal.endDate}
-                      onChange={(e) => {
-                        setManageModal((m) => ({ ...m, endDate: e.target.value }));
-                        if (modalErrors.endDate) setModalErrors((prev) => ({ ...prev, endDate: '' }));
-                      }}
-                    />
-                    {modalErrors.endDate && <span className="field-error">{modalErrors.endDate}</span>}
-                    <div style={{ display: 'flex', gap: '8px', marginTop: '6px' }}>
-                      {[
-                        { label: '+30 Days', days: 30 },
-                        { label: '+90 Days', days: 90 },
-                        { label: '+1 Year', days: 365 },
-                      ].map((preset) => (
-                        <button
-                          key={preset.days}
-                          type="button"
-                          onClick={() => {
-                            setManageModal((m) => ({ ...m, endDate: addDaysToInputDate(preset.days) }));
-                            if (modalErrors.endDate) setModalErrors((prev) => ({ ...prev, endDate: '' }));
-                          }}
-                          style={{ padding: '4px 10px', borderRadius: 'var(--radius-full)', border: '1px solid var(--color-border-strong)', backgroundColor: 'var(--color-canvas)', color: 'var(--color-text-secondary)', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
-                        >
-                          {preset.label}
-                        </button>
-                      ))}
-                    </div>
+                <div className="form-group" style={{ marginTop: '12px' }}>
+                  <label className="form-label">Expiration Date *</label>
+                  <DatePicker
+                    value={manageModal.endDate}
+                    placeholder="Select expiration date"
+                    minDate={addDaysToInputDate(1)}
+                    error={Boolean(modalErrors.endDate)}
+                    allowClear={false}
+                    onChange={(val) => {
+                      setManageModal((m) => ({ ...m, endDate: val }));
+                      if (modalErrors.endDate) setModalErrors((prev) => ({ ...prev, endDate: '' }));
+                    }}
+                  />
+                  {modalErrors.endDate && <span className="field-error">{modalErrors.endDate}</span>}
+                  <div style={{ display: 'flex', gap: '8px', marginTop: '6px' }}>
+                    {[
+                      { label: '+30 Days', days: 30 },
+                      { label: '+90 Days', days: 90 },
+                      { label: '+1 Year', days: 365 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.days}
+                        type="button"
+                        onClick={() => {
+                          setManageModal((m) => ({ ...m, endDate: addDaysToInputDate(preset.days) }));
+                          if (modalErrors.endDate) setModalErrors((prev) => ({ ...prev, endDate: '' }));
+                        }}
+                        style={{ padding: '4px 10px', borderRadius: 'var(--radius-full)', border: '1px solid var(--color-border-strong)', backgroundColor: 'var(--color-canvas)', color: 'var(--color-text-secondary)', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
                   </div>
-
-                  {manageModal.status === 'active' && (
-                    <div className="form-group" style={{ marginTop: '14px' }}>
-                      <label className="form-label">Auto-Renewal</label>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '4px' }}>
-                        <label className="switch" style={{ flexShrink: 0 }}>
-                          <input
-                            type="checkbox"
-                            checked={manageModal.autoRenew}
-                            onChange={(e) => setManageModal((m) => ({ ...m, autoRenew: e.target.checked }))}
-                          />
-                          <span className="slider" />
-                        </label>
-                        <span style={{ fontSize: '13px', fontWeight: 600, color: manageModal.autoRenew ? 'var(--color-success)' : 'var(--color-text-muted)' }}>
-                          {manageModal.autoRenew ? 'Auto-renew enabled' : 'Auto-renew disabled'}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-                </>
+                </div>
               )}
 
               <div style={{ display: 'flex', gap: '12px', marginTop: '24px', justifyContent: 'flex-end' }}>
