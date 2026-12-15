@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
-
-const PREMIUM_PLAN_PRICE = 9.99;
+import { PREMIUM_PLAN_PRICE_PHP, toPhpAmount, formatPhp, isCustomerPayment } from './currency';
 
 function toJsDate(value) {
   if (!value) return null;
@@ -25,13 +24,13 @@ function getDisplayPlanName(p) {
 
 function getDisplayAmount(p) {
   const amt = Number(p.amount || 0);
-  if (amt > 0) return amt;
-  if (getDisplayPlanName(p) === 'Premium') return PREMIUM_PLAN_PRICE;
-  return amt;
+  if (amt > 0) return toPhpAmount(amt, p.currency);
+  if (getDisplayPlanName(p) === 'Premium') return PREMIUM_PLAN_PRICE_PHP;
+  return 0;
 }
 
 function isPaidTransaction(p) {
-  return (p.status === 'Success' || p.status === 'Admin Granted') && Number(p.amount) > 0;
+  return p.status === 'Success' && Number(p.amount) > 0;
 }
 
 function isCancelledTransaction(p) {
@@ -56,29 +55,31 @@ export default function PaymentsManager({
   const now = new Date();
   const currentMonthLabel = now.toLocaleDateString('en-US', { month: 'short' });
 
-  const monthlyRevenue = payments.reduce((sum, p) => {
+  const customerPayments = payments.filter(isCustomerPayment);
+
+  const monthlyRevenue = customerPayments.reduce((sum, p) => {
     if (isPaidTransaction(p)) {
       const d = toJsDate(p.date);
       if (d && d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()) {
-        return sum + Number(p.amount);
+        return sum + toPhpAmount(p.amount, p.currency);
       }
     }
     return sum;
   }, 0);
 
-  const totalRevenue = payments.reduce((sum, p) => {
+  const totalRevenue = customerPayments.reduce((sum, p) => {
     if (isPaidTransaction(p)) {
-      return sum + Number(p.amount);
+      return sum + toPhpAmount(p.amount, p.currency);
     }
     return sum;
   }, 0);
 
-  const paidCount = payments.filter(isPaidTransaction).length;
-  const cancelledCount = payments.filter(isCancelledTransaction).length;
+  const paidCount = customerPayments.filter(isPaidTransaction).length;
+  const cancelledCount = customerPayments.filter(isCancelledTransaction).length;
 
   const q = searchQuery.trim().toLowerCase();
 
-  const filteredPayments = [...payments]
+  const filteredPayments = [...customerPayments]
     .filter((p) => {
       if (q) {
         const matchesSearch =
@@ -95,6 +96,10 @@ export default function PaymentsManager({
       return true;
     })
     .sort((a, b) => {
+      const labelA = (a.userEmail || a.userId || '').trim();
+      const labelB = (b.userEmail || b.userId || '').trim();
+      const nameDiff = labelA.localeCompare(labelB, undefined, { sensitivity: 'base' });
+      if (nameDiff !== 0) return nameDiff;
       const ta = toJsDate(a.date)?.getTime() || 0;
       const tb = toJsDate(b.date)?.getTime() || 0;
       return tb - ta;
@@ -112,14 +117,14 @@ export default function PaymentsManager({
         <div className="stat-card">
           <div className="stat-icon-wrap stat-icon-success"><Icons.Receipt /></div>
           <div className="stat-info">
-            <span className="stat-value">${monthlyRevenue.toFixed(2)}</span>
+            <span className="stat-value">{formatPhp(monthlyRevenue)}</span>
             <span className="stat-label">Monthly Revenue ({currentMonthLabel})</span>
           </div>
         </div>
         <div className="stat-card">
           <div className="stat-icon-wrap stat-icon-primary"><Icons.Receipt /></div>
           <div className="stat-info">
-            <span className="stat-value">${totalRevenue.toFixed(2)}</span>
+            <span className="stat-value">{formatPhp(totalRevenue)}</span>
             <span className="stat-label">Total Revenue</span>
           </div>
         </div>
@@ -144,7 +149,7 @@ export default function PaymentsManager({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '12px' }}>
           <div className="filter-tabs" style={{ marginBottom: 0 }}>
             {[
-              { id: 'all', label: `All (${payments.length})` },
+              { id: 'all', label: `All (${customerPayments.length})` },
               { id: 'paid', label: `Paid (${paidCount})` },
               { id: 'cancelled', label: `Cancelled (${cancelledCount})` },
             ].map((tab) => (
@@ -206,7 +211,7 @@ export default function PaymentsManager({
                         </td>
                         <td style={{ fontWeight: 700 }}>{getDisplayPlanName(p)}</td>
                         <td style={{ fontWeight: 700, color: 'var(--color-text-primary)' }}>
-                          ${getDisplayAmount(p).toFixed(2)}
+                          {formatPhp(getDisplayAmount(p))}
                         </td>
                         <td style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {p.method || '—'}

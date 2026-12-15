@@ -45,7 +45,6 @@ export default function UsersManager({
     firstName: '',
     lastName: '',
     username: '',
-    role: 'user',
   });
   const [editErrors, setEditErrors] = useState({});
   const [saving, setSaving] = useState(false);
@@ -55,6 +54,7 @@ export default function UsersManager({
   const [toggling, setToggling] = useState(false);
 
   const filteredUsers = users
+    .filter((u) => u.role !== 'admin')
     .filter((u) => {
       const q = searchQuery.trim().toLowerCase();
       if (q) {
@@ -67,7 +67,7 @@ export default function UsersManager({
       }
       return true;
     })
-    .sort((a, b) => getDisplayName(a).localeCompare(getDisplayName(b)));
+    .sort((a, b) => getDisplayName(a).localeCompare(getDisplayName(b), undefined, { sensitivity: 'base' }));
 
   const pageSize = itemsPerPage;
   const maxPage = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
@@ -83,7 +83,6 @@ export default function UsersManager({
       firstName: u.firstName || '',
       lastName: u.lastName || '',
       username: u.username || getDisplayName(u),
-      role: u.role === 'admin' ? 'admin' : 'user',
     });
   };
 
@@ -124,8 +123,6 @@ export default function UsersManager({
         firstName: trimmedFirst,
         lastName: trimmedLast,
         username: trimmedUsername,
-        role: editModal.role,
-        User_role: editModal.role,
         updatedAt: serverTimestamp(),
       };
       await updateDoc(doc(db, 'users', editModal.id), payload);
@@ -190,10 +187,9 @@ export default function UsersManager({
               <table className="admin-table">
                 <thead>
                   <tr>
-                    <th style={{ width: '35%' }}>User</th>
-                    <th style={{ width: '13%' }}>Role</th>
-                    <th style={{ width: '14%' }}>Plan</th>
-                    <th style={{ width: '14%' }}>Status</th>
+                    <th style={{ width: '44%' }}>User</th>
+                    <th style={{ width: '16%' }}>Plan</th>
+                    <th style={{ width: '16%' }}>Status</th>
                     <th style={{ width: '210px', textAlign: 'center' }}>Actions</th>
                   </tr>
                 </thead>
@@ -201,7 +197,6 @@ export default function UsersManager({
                   {paginatedUsers.map((u) => {
                     const isSelf = u.id === currentUserUid;
                     const isPremium = getEffectiveIsPremium(u);
-                    const isAdmin = u.role === 'admin';
                     return (
                       <tr key={u.id}>
                         <td>
@@ -218,11 +213,6 @@ export default function UsersManager({
                           <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {u.email || '—'}
                           </div>
-                        </td>
-                        <td>
-                          <span className={`badge ${isAdmin ? 'badge-moderate' : 'badge-neutral'}`}>
-                            {isAdmin ? 'Admin' : 'User'}
-                          </span>
                         </td>
                         <td>
                           <span className={`badge ${isPremium ? 'badge-safe' : 'badge-neutral'}`}>
@@ -318,7 +308,7 @@ export default function UsersManager({
                   {editErrors.username && <span className="field-error">{editErrors.username}</span>}
                 </div>
 
-                <div className="form-group">
+                <div className="form-group" style={{ gridColumn: '1 / -1' }}>
                   <label className="form-label">Email Address</label>
                   <input
                     type="email"
@@ -327,20 +317,6 @@ export default function UsersManager({
                     disabled
                     style={{ opacity: 0.7, cursor: 'not-allowed' }}
                   />
-                </div>
-
-                <div className="form-group">
-                  <label className="form-label">Account Role</label>
-                  <select
-                    className="form-control"
-                    value={editModal.role}
-                    disabled={editModal.id === currentUserUid}
-                    onChange={(e) => setEditModal((m) => ({ ...m, role: e.target.value }))}
-                    style={editModal.id === currentUserUid ? { opacity: 0.7, cursor: 'not-allowed' } : undefined}
-                  >
-                    <option value="user">User (Mobile App)</option>
-                    <option value="admin">Admin (Portal Access)</option>
-                  </select>
                 </div>
               </div>
 

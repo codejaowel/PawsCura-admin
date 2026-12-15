@@ -18,6 +18,7 @@ import MapPicker from './MapPicker';
 import UsersManager from './UsersManager';
 import SubscriptionsManager from './SubscriptionsManager';
 import PaymentsManager from './PaymentsManager';
+import { isCustomerPayment } from './currency';
 import DatePicker from './DatePicker';
 import {
   signInWithEmailAndPassword,
@@ -959,15 +960,19 @@ export default function App() {
   };
 
   // ── Filtered lists ──
-  const filteredClinics = clinics.filter(c =>
-    c.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    c.address?.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const filteredClinics = clinics
+    .filter(c =>
+      c.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      c.address?.toLowerCase().includes(searchQuery.toLowerCase())
+    )
+    .sort((a, b) => (a.name || '').trim().localeCompare((b.name || '').trim(), undefined, { sensitivity: 'base' }));
 
-  const filteredAds = ads.filter(a =>
-    a.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    a.description?.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const filteredAds = ads
+    .filter(a =>
+      a.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      a.description?.toLowerCase().includes(searchQuery.toLowerCase())
+    )
+    .sort((a, b) => (a.title || '').trim().localeCompare((b.title || '').trim(), undefined, { sensitivity: 'base' }));
 
   useEffect(() => {
     setCurrentPage(1);
@@ -1032,6 +1037,7 @@ export default function App() {
   const adminDisplayName = user.displayName || 'Admin';
   const adminInitial = (user.displayName || user.email || 'A').charAt(0).toUpperCase();
   const memberCount = users.filter(u => u.role !== 'admin').length;
+  const customerPaymentCount = payments.filter(isCustomerPayment).length;
 
   // ── Admin layout ──
   return (
@@ -1149,9 +1155,9 @@ export default function App() {
             <p className="header-subtitle">
               {activeTab === 'clinics' && `${filteredClinics.length} clinic${filteredClinics.length !== 1 ? 's' : ''} · ${clinics.filter(c => !isClinicOfflisted(c)).length} listed · ${clinics.filter(isClinicOfflisted).length} offlisted`}
               {activeTab === 'ads' && `${filteredAds.length} advertisement${filteredAds.length !== 1 ? 's' : ''} · ${ads.filter(a => a.isActive).length} active`}
-              {activeTab === 'users' && `${users.length} account${users.length !== 1 ? 's' : ''} · ${users.filter(u => u.isSuspended).length} suspended`}
+              {activeTab === 'users' && `${memberCount} account${memberCount !== 1 ? 's' : ''} · ${users.filter(u => u.role !== 'admin' && u.isSuspended).length} suspended`}
               {activeTab === 'subscriptions' && `${memberCount} member${memberCount !== 1 ? 's' : ''} · ${pets.length} pets · ${healthRecords.length} scans`}
-              {activeTab === 'payments' && `${payments.length} payment record${payments.length !== 1 ? 's' : ''}`}
+              {activeTab === 'payments' && `${customerPaymentCount} payment record${customerPaymentCount !== 1 ? 's' : ''}`}
               {activeTab === 'profile' && 'Update your admin display name, email address, and security passcode'}
             </p>
           </div>

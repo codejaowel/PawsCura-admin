@@ -116,8 +116,6 @@ function getEffectiveSubInfo(u, userSubs = []) {
   };
 }
 
-const PREMIUM_PLAN_PRICE = 9.99;
-
 const STATUS_BADGE = {
   active: { label: 'Active', cls: 'badge-safe' },
   cancelled: { label: 'Cancelled', cls: 'badge-moderate' },
@@ -223,11 +221,7 @@ export default function SubscriptionsManager({
       }
       return true;
     })
-    .sort((a, b) => {
-      const rank = { active: 0, cancelled: 1, expired: 2, free: 3 };
-      const diff = (rank[a.subInfo.status] ?? 4) - (rank[b.subInfo.status] ?? 4);
-      return diff !== 0 ? diff : getUserDisplayName(a).localeCompare(getUserDisplayName(b));
-    });
+    .sort((a, b) => getUserDisplayName(a).localeCompare(getUserDisplayName(b), undefined, { sensitivity: 'base' }));
 
   const pageSize = Math.max(4, itemsPerPage - 2);
   const maxPage = Math.max(1, Math.ceil(filteredSubUsers.length / pageSize));
@@ -331,8 +325,6 @@ export default function SubscriptionsManager({
         }
       }
 
-      let subIdForPayment = latestSubRef?.id || 'admin_override';
-
       if (nextStatus === 'active') {
         if (latestSubRef) {
           await updateDoc(latestSubRef, {
@@ -341,27 +333,13 @@ export default function SubscriptionsManager({
             updatedAt: serverTimestamp(),
           });
         } else {
-          const createdSub = await addDoc(collection(db, 'subscriptions'), {
+          await addDoc(collection(db, 'subscriptions'), {
             userId: uid,
             planType: 'premium',
             status: 'active',
             autoRenew: false,
             startDate: serverTimestamp(),
             endDate: endDateObj,
-          });
-          subIdForPayment = createdSub.id;
-        }
-
-        if (manageModal.currentStatus === 'free' || manageModal.currentStatus === 'expired') {
-          await addDoc(collection(db, 'payments'), {
-            userId: uid,
-            subscriptionId: subIdForPayment,
-            amount: PREMIUM_PLAN_PRICE,
-            status: 'Admin Granted',
-            method: 'Admin Allocation',
-            planName: 'Premium',
-            userEmail: targetUser.email || '',
-            date: serverTimestamp(),
           });
         }
       } else {
@@ -375,19 +353,6 @@ export default function SubscriptionsManager({
             });
           }
         }
-
-        if (manageModal.currentStatus === 'active') {
-          await addDoc(collection(db, 'payments'), {
-            userId: uid,
-            subscriptionId: subIdForPayment,
-            amount: PREMIUM_PLAN_PRICE,
-            status: 'Admin Cancelled',
-            method: 'Admin Allocation',
-            planName: 'Premium',
-            userEmail: targetUser.email || '',
-            date: serverTimestamp(),
-          });
-        }
       }
 
       setManageModal((m) => ({ ...m, open: false, user: null }));
@@ -398,6 +363,11 @@ export default function SubscriptionsManager({
       setSaving(false);
     }
   };
+
+  const modalUser = manageModal.user;
+  const modalIsPremium = Boolean(modalUser?.subInfo?.isPremium);
+  const modalBadge = STATUS_BADGE[modalUser?.subInfo?.status] || STATUS_BADGE.free;
+  const modalFc = modalUser?.featureCounts || { scans: 0, todayScans: 0, pets: 0, chatSessions: 0, chatMessages: 0 };
 
   return (
     <>
@@ -562,51 +532,59 @@ export default function SubscriptionsManager({
       </div>
 
       {/* ── MANAGE SUBSCRIPTION MODAL ── */}
-      {manageModal.open && manageModal.user && (
+      {manageModal.open && modalUser && (
         <div className="modal-overlay">
           <div className="modal-content" style={{ maxWidth: '500px' }}>
             <button className="modal-close" onClick={closeManageModal} disabled={saving}><Icons.Close /></button>
             <h3 className="modal-title">Manage User Subscription</h3>
 
-            <div style={{ padding: '12px 14px', backgroundColor: 'var(--color-canvas)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', marginBottom: '12px' }}>
-              <div style={{ fontWeight: 800, fontSize: '14px', color: 'var(--color-text-primary)' }}>
-                {getUserDisplayName(manageModal.user)}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', padding: '12px 14px', backgroundColor: 'var(--color-canvas)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-md)', marginBottom: '12px' }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 800, fontSize: '14px', color: 'var(--color-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {getUserDisplayName(modalUser)}
+                </div>
+                <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginTop: '2px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {modalUser.email || modalUser.id}
+                </div>
               </div>
-              <div style={{ fontSize: '12px', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
-                {manageModal.user.email || manageModal.user.id}
-              </div>
+              <span className={`badge ${modalBadge.cls}`} style={{ flexShrink: 0 }}>{modalBadge.label}</span>
             </div>
 
             <div style={{ marginBottom: '18px' }}>
-              <div style={{ fontSize: '11px', fontWeight: '700', color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '8px' }}>
-                Premium Feature Usage
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                <span style={{ fontSize: '11px', fontWeight: '700', color: 'var(--color-text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                  {modalIsPremium ? 'Premium Feature Usage' : 'Free Feature Usage'}
+                </span>
+                <span style={{ fontSize: '11px', fontWeight: '700', color: modalIsPremium ? 'var(--color-brand)' : 'var(--color-text-muted)' }}>
+                  {modalIsPremium ? 'Unlimited Access' : 'Tier Limits'}
+                </span>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
-                <div style={{ padding: '10px 12px', backgroundColor: 'var(--color-canvas)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
+                <div style={{ padding: '10px 12px', backgroundColor: 'var(--color-canvas)', border: `1px solid ${modalIsPremium ? 'var(--color-border-strong)' : 'var(--color-border)'}`, borderRadius: 'var(--radius-sm)' }}>
                   <div style={{ fontSize: '11px', fontWeight: '700', color: 'var(--color-text-secondary)' }}>AI Scans</div>
                   <div style={{ fontSize: '18px', fontWeight: '800', color: 'var(--color-text-primary)', margin: '2px 0' }}>
-                    {manageModal.user.featureCounts?.scans ?? 0}
+                    {modalIsPremium ? modalFc.scans : `${modalFc.todayScans}/1`}
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>
-                    {manageModal.user.featureCounts?.todayScans ?? 0} today · Free: 1/day
+                    {modalIsPremium ? 'Unlimited scans' : `Daily limit · ${modalFc.scans} total`}
                   </div>
                 </div>
-                <div style={{ padding: '10px 12px', backgroundColor: 'var(--color-canvas)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
+                <div style={{ padding: '10px 12px', backgroundColor: 'var(--color-canvas)', border: `1px solid ${modalIsPremium ? 'var(--color-border-strong)' : 'var(--color-border)'}`, borderRadius: 'var(--radius-sm)' }}>
                   <div style={{ fontSize: '11px', fontWeight: '700', color: 'var(--color-text-secondary)' }}>Pets Registered</div>
                   <div style={{ fontSize: '18px', fontWeight: '800', color: 'var(--color-text-primary)', margin: '2px 0' }}>
-                    {manageModal.user.featureCounts?.pets ?? 0}
+                    {modalIsPremium ? modalFc.pets : `${modalFc.pets}/1`}
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>
-                    Free: 1 max
+                    {modalIsPremium ? 'Unlimited pets' : 'Max 1 pet profile'}
                   </div>
                 </div>
-                <div style={{ padding: '10px 12px', backgroundColor: 'var(--color-canvas)', border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)' }}>
+                <div style={{ padding: '10px 12px', backgroundColor: 'var(--color-canvas)', border: `1px solid ${modalIsPremium ? 'var(--color-border-strong)' : 'var(--color-border)'}`, borderRadius: 'var(--radius-sm)' }}>
                   <div style={{ fontSize: '11px', fontWeight: '700', color: 'var(--color-text-secondary)' }}>Vet Chats</div>
                   <div style={{ fontSize: '18px', fontWeight: '800', color: 'var(--color-text-primary)', margin: '2px 0' }}>
-                    {manageModal.user.featureCounts?.chatSessions ?? 0}
+                    {modalIsPremium ? modalFc.chatSessions : `${modalFc.chatMessages}/5`}
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--color-text-muted)' }}>
-                    {manageModal.user.featureCounts?.chatMessages ?? 0} msgs · Free: 5
+                    {modalIsPremium ? `Unlimited · ${modalFc.chatMessages} msgs` : 'Max 5 msgs · No history'}
                   </div>
                 </div>
               </div>
