@@ -1,17 +1,18 @@
-export const USD_TO_PHP_RATE = 64.1;
-export const PREMIUM_PLAN_PRICE_USD = 9.99;
-export const PREMIUM_PLAN_PRICE_PHP = Number((PREMIUM_PLAN_PRICE_USD * USD_TO_PHP_RATE).toFixed(2));
+export const PREMIUM_PLAN_PRICE_PHP = 499;
 
 /**
- * Converts a stored payment amount to PHP.
- * Records tagged with currency === 'PHP' are returned as-is; legacy/mobile USD records are converted.
+ * Normalizes a stored payment amount to PHP.
+ * Records tagged with currency === 'PHP' are returned as-is; legacy $9.99 USD records map to ₱499.
  */
 export function toPhpAmount(amount, currency) {
   const num = Number(amount || 0);
   if (String(currency || '').toUpperCase() === 'PHP') {
     return num;
   }
-  return Number((num * USD_TO_PHP_RATE).toFixed(2));
+  if (Math.abs(num - 9.99) < 0.01) {
+    return PREMIUM_PLAN_PRICE_PHP;
+  }
+  return num;
 }
 
 export function formatPhp(amount) {
