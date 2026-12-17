@@ -28,12 +28,6 @@ function getDisplayName(u) {
   return u.username || full || (u.email ? u.email.split('@')[0] : 'Unnamed User');
 }
 
-function formatLastActive(u) {
-  const d = toJsDate(u.lastActiveAt || u.lastActive || u.lastLoginAt);
-  if (!d) return '—';
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-}
-
 export default function UsersManager({
   users,
   currentUserUid,
@@ -44,6 +38,17 @@ export default function UsersManager({
   Pagination,
   Icons,
 }) {
+  const [editModal, setEditModal] = useState({
+    open: false,
+    id: null,
+    email: '',
+    firstName: '',
+    lastName: '',
+    username: '',
+  });
+  const [editErrors, setEditErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+
   const [statusModal, setStatusModal] = useState({ open: false, user: null });
   const [statusError, setStatusError] = useState('');
   const [toggling, setToggling] = useState(false);
@@ -68,6 +73,67 @@ export default function UsersManager({
   const maxPage = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
   const safePage = Math.min(currentPage, maxPage);
   const paginatedUsers = filteredUsers.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  const openEditUser = (u) => {
+    setEditErrors({});
+    setEditModal({
+      open: true,
+      id: u.id,
+      email: u.email || '',
+      firstName: u.firstName || '',
+      lastName: u.lastName || '',
+      username: u.username || getDisplayName(u),
+    });
+  };
+
+  const closeEditUser = () => {
+    if (saving) return;
+    setEditErrors({});
+    setEditModal((m) => ({ ...m, open: false }));
+  };
+
+  const handleSaveUser = async (e) => {
+    e.preventDefault();
+    const formEl = e.currentTarget;
+    const errs = {};
+    const trimmedUsername = editModal.username.trim();
+    const trimmedFirst = editModal.firstName.trim();
+    const trimmedLast = editModal.lastName.trim();
+
+    if (!trimmedUsername) {
+      errs.username = 'Username is required.';
+    }
+
+    if (Object.keys(errs).length > 0) {
+      setEditErrors(errs);
+      requestAnimationFrame(() => {
+        const firstInvalid = formEl?.querySelector('.input-error');
+        if (firstInvalid) {
+          firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          firstInvalid.focus({ preventScroll: true });
+        }
+      });
+      return;
+    }
+
+    setEditErrors({});
+    setSaving(true);
+    try {
+      const payload = {
+        firstName: trimmedFirst,
+        lastName: trimmedLast,
+        username: trimmedUsername,
+        updatedAt: serverTimestamp(),
+      };
+      await updateDoc(doc(db, 'users', editModal.id), payload);
+      setEditModal((m) => ({ ...m, open: false }));
+    } catch (err) {
+      console.error(err);
+      setEditErrors({ form: 'Failed to update user account. Please try again.' });
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const openStatusModal = (u) => {
     setStatusError('');
@@ -121,11 +187,10 @@ export default function UsersManager({
               <table className="admin-table">
                 <thead>
                   <tr>
-                    <th style={{ width: '34%' }}>User</th>
-                    <th style={{ width: '14%' }}>Plan</th>
-                    <th style={{ width: '14%' }}>Status</th>
-                    <th style={{ width: '18%' }}>Last Active</th>
-                    <th style={{ width: '160px', textAlign: 'center' }}>Actions</th>
+                    <th style={{ width: '44%' }}>User</th>
+                    <th style={{ width: '16%' }}>Plan</th>
+                    <th style={{ width: '16%' }}>Status</th>
+                    <th style={{ width: '210px', textAlign: 'center' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -159,11 +224,15 @@ export default function UsersManager({
                             {u.isSuspended ? 'Suspended' : 'Active'}
                           </span>
                         </td>
-                        <td style={{ fontSize: '13px', color: 'var(--color-text-secondary)', whiteSpace: 'nowrap' }}>
-                          {formatLastActive(u)}
-                        </td>
                         <td>
                           <div style={{ display: 'flex', gap: '8px', justifyContent: 'center' }}>
+                            <button
+                              type="button"
+                              onClick={() => openEditUser(u)}
+                              style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '7px 12px', border: '1px solid var(--color-border-strong)', borderRadius: 'var(--radius-sm)', backgroundColor: 'var(--color-overlay)', color: 'var(--color-text-primary)', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}
+                            >
+                              <Icons.Edit /> Edit
+                            </button>
                             <button
                               type="button"
                               disabled={isSelf}
@@ -191,6 +260,76 @@ export default function UsersManager({
           </>
         )}
       </div>
+
+      {/* ── EDIT USER MODAL ── */}
+      {editModal.open && (
+        <div className="modal-overlay">
+          <div className="modal-content" style={{ maxWidth: '520px' }}>
+            <button className="modal-close" onClick={closeEditUser} disabled={saving}><Icons.Close /></button>
+            <h3 className="modal-title">Edit User Account</h3>
+
+            <form onSubmit={handleSaveUser} noValidate>
+              {editErrors.form && <div className="field-error" style={{ marginBottom: '12px' }}>{editErrors.form}</div>}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px' }}>
+                <div className="form-group">
+                  <label className="form-label">First Name</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    placeholder="First name"
+                    value={editModal.firstName}
+                    onChange={(e) => setEditModal((m) => ({ ...m, firstName: e.target.value }))}
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Last Name</label>
+                  <input
+                    type="text"
+                    className="form-control"
+                    placeholder="Last name"
+                    value={editModal.lastName}
+                    onChange={(e) => setEditModal((m) => ({ ...m, lastName: e.target.value }))}
+                  />
+                </div>
+
+                <div className="form-group" style={{ gridColumn: '1 / -1' }}>
+                  <label className="form-label">Username *</label>
+                  <input
+                    type="text"
+                    className={`form-control ${editErrors.username ? 'input-error' : ''}`}
+                    placeholder="Display username"
+                    value={editModal.username}
+                    onChange={(e) => {
+                      setEditModal((m) => ({ ...m, username: e.target.value }));
+                      if (editErrors.username) setEditErrors((prev) => ({ ...prev, username: '' }));
+                    }}
+                  />
+                  {editErrors.username && <span className="field-error">{editErrors.username}</span>}
+                </div>
+
+                <div className="form-group" style={{ gridColumn: '1 / -1' }}>
+                  <label className="form-label">Email Address</label>
+                  <input
+                    type="email"
+                    className="form-control"
+                    value={editModal.email}
+                    disabled
+                    style={{ opacity: 0.7, cursor: 'not-allowed' }}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '12px', marginTop: '24px', justifyContent: 'flex-end' }}>
+                <button type="button" className="btn-secondary" onClick={closeEditUser} disabled={saving}>Cancel</button>
+                <button type="submit" className="btn-primary" disabled={saving} style={{ minWidth: '130px' }}>
+                  {saving ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* ── SUSPEND / REACTIVATE CONFIRMATION MODAL ── */}
       {statusModal.open && statusModal.user && (
